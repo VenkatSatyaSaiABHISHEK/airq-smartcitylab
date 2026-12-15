@@ -1,8 +1,10 @@
-import { seedNodes } from "../lib/seed";
+import { getConfiguredKtopNodes } from "../lib/admin-env";
 
 async function main() {
-  for (const node of seedNodes) {
-    console.log(`Seeded ${node.name}: ${node.location}, AQI ${node.aqi}`);
+  const configured = getConfiguredKtopNodes();
+  console.log(`Configured KTOP nodes in ENV: ${configured.length}`);
+  for (const node of configured) {
+    console.log(`- ${node.rawNodeNumber} (ID #${node.nodeId ?? "unassigned"})`);
   }
 }
 

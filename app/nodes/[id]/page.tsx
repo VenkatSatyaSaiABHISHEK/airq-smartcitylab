@@ -1,10 +1,12 @@
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
-import { NODES } from "@/lib/nodes";
+import { getConfiguredKtopNodeSecrets } from "@/lib/admin-env";
 import { NodeDetailPageClient } from "@/components/nodes/NodeDetailPageClient";
 
 export function generateStaticParams() {
-  return NODES.map((node) => ({ id: String(node.id) }));
+  return getConfiguredKtopNodeSecrets().map((node) => ({
+    id: String(node.nodeId),
+  }));
 }
 
 async function ResolvedNodePage({
@@ -14,8 +16,13 @@ async function ResolvedNodePage({
 }) {
   const { id } = await params;
   const nodeId = Number(id);
+  const configured = getConfiguredKtopNodeSecrets();
 
-  if (!Number.isInteger(nodeId) || nodeId < 1 || nodeId > NODES.length) {
+  if (
+    !Number.isInteger(nodeId) ||
+    nodeId < 1 ||
+    !configured.some((n) => n.nodeId === nodeId)
+  ) {
     notFound();
   }
 

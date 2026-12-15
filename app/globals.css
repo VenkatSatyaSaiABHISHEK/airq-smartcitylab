@@ -29,10 +29,12 @@ input {
 }
 
 .card {
-  background: #fff;
-  border: 1px solid #e8ecf2;
-  border-radius: 16px;
-  box-shadow: 0 3px 10px rgba(15, 23, 42, .025);
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(226, 232, 240, 0.8);
+  border-radius: 18px;
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.03);
 }
 
 .topbar {
@@ -44,15 +46,14 @@ input {
 }
 
 .kpi-card {
-  height: 112px;
+  height: 80px;
 }
 
 .middle-card {
-  height: 210px;
+  height: 176px;
 }
 
 .map-card {
-  height: 340px;
   overflow: visible;
 }
 

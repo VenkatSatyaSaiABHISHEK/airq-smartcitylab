@@ -57,19 +57,37 @@ const STATUS_BADGES: Record<
     bg: "#dcfce7",
     text: "#16a34a",
     border: "#bfe5c8",
-    message: "Conditions are within safe limits.",
+    message: "Minimal impact — conditions are within safe limits.",
+  },
+  Satisfactory: {
+    bg: "#ecfccb",
+    text: "#4d7c0f",
+    border: "#bef264",
+    message: "Minor breathing discomfort to sensitive people.",
   },
   Moderate: {
     bg: "#fef9c3",
     text: "#a16207",
     border: "#fde047",
-    message: "Sensitive groups should limit outdoor activity.",
+    message: "Breathing discomfort to people with lung or heart conditions.",
   },
   Poor: {
+    bg: "#ffedd5",
+    text: "#c2410c",
+    border: "#fdba74",
+    message: "Breathing discomfort to most people on prolonged exposure.",
+  },
+  "Very Poor": {
     bg: "#fee2e2",
     text: "#dc2626",
     border: "#fca5a5",
-    message: "Air quality is unhealthy, avoid outdoor activity.",
+    message: "Respiratory illness on prolonged exposure; avoid outdoor exertion.",
+  },
+  Severe: {
+    bg: "#fecdd3",
+    text: "#991b1b",
+    border: "#fda4af",
+    message: "Affects healthy people and seriously impacts those with existing diseases.",
   },
   Offline: {
     bg: "#f1f5f9",
@@ -168,6 +186,7 @@ type NodeSlideOverPanelProps = {
   detail: NodeDetailApiResponse | undefined;
   isLoading: boolean;
   onClose: () => void;
+  inline?: boolean;
 };
 
 function PanelBody({
@@ -554,9 +573,32 @@ export function NodeSlideOverPanel({
   detail,
   isLoading,
   onClose,
+  inline = false,
 }: NodeSlideOverPanelProps) {
   const activeNode = detail?.node ?? node;
   const isDesktop = useIsDesktop();
+
+  if (inline) {
+    return (
+      <aside
+        className="card h-full w-full overflow-y-auto bg-white/95 p-4"
+        aria-label="Selected node details"
+      >
+        {activeNode ? (
+          <PanelBody
+            activeNode={activeNode}
+            detail={detail}
+            isLoading={isLoading}
+            onClose={onClose}
+          />
+        ) : (
+          <div className="flex h-full items-center justify-center text-[13px] font-medium text-[#64748b]">
+            Select a node on the map to view live sensor data
+          </div>
+        )}
+      </aside>
+    );
+  }
 
   return (
     <AnimatePresence>

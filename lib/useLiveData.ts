@@ -10,6 +10,10 @@ import type {
   NodeHistoryPoint,
   NodesApiResponse,
 } from "@/lib/nodes";
+import {
+  DEFAULT_NODE_POSITIONS,
+  type NodePositionsStore,
+} from "@/lib/node-positions";
 
 export type LiveSummary = {
   avgAqi: number;
@@ -18,6 +22,7 @@ export type LiveSummary = {
   temperature: number | null;
   humidity: number | null;
   co2: number | null;
+  noise: number | null;
   overallStatus: AqiStatus;
   counts: NodeCounts;
 };
@@ -34,6 +39,7 @@ export type LiveDashboardData = {
     temperature: number | null;
     humidity: number | null;
     co2: number | null;
+    noise: number | null;
     status: AqiStatus;
   };
   history: NodeHistoryPoint[];
@@ -93,6 +99,17 @@ export function useLiveData() {
     ...liveQuery,
     data: syncedData,
   };
+}
+
+export function useNodePositions() {
+  return useSWR<NodePositionsStore>(
+    "/api/nodes/positions",
+    fetcher<NodePositionsStore>,
+    {
+      fallbackData: DEFAULT_NODE_POSITIONS,
+      revalidateOnFocus: true,
+    }
+  );
 }
 
 export function useSecondsAgo(isoTimestamp: string | undefined): number | null {

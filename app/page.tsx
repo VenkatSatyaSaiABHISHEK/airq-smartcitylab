@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import dynamic from "next/dynamic";
 import {
@@ -22,6 +24,9 @@ import {
   Thermometer,
   Check,
   Layers,
+  Radio,
+  ArrowUpRight,
+  Volume2,
 } from "lucide-react";
 import type { CSSProperties } from "react";
 import type { AqiStatus } from "@/lib/aqi";
@@ -158,11 +163,22 @@ const STATUS_THEMES: Record<
     pillBg: "#dcfce7",
     pillText: "#16a34a",
     badgeFill: "#22c55e",
-    cardBorder: "#bfe5c8",
-    cardBg: "#eaf8ee",
-    iconBg: "#22c55e",
+    cardBorder: "#e2ede6",
+    cardBg: "linear-gradient(135deg, rgba(244, 252, 247, 0.96) 0%, rgba(235, 249, 240, 0.92) 100%)",
+    iconBg: "#dcfce7",
     title: "Air Quality is Good",
-    message: "Conditions are within safe limits across campus.",
+    message: "Minimal impact — conditions are clean across campus.",
+    icon: Check,
+  },
+  Satisfactory: {
+    pillBg: "#ecfccb",
+    pillText: "#4d7c0f",
+    badgeFill: "#84cc16",
+    cardBorder: "#d9f99d",
+    cardBg: "linear-gradient(135deg, rgba(247, 254, 231, 0.96) 0%, rgba(236, 252, 203, 0.92) 100%)",
+    iconBg: "#ecfccb",
+    title: "Air Quality is Satisfactory",
+    message: "Minor breathing discomfort to sensitive people.",
     icon: Check,
   },
   Moderate: {
@@ -173,18 +189,40 @@ const STATUS_THEMES: Record<
     cardBg: "#fefce8",
     iconBg: "#eab308",
     title: "Air Quality is Moderate",
-    message: "Sensitive groups should limit outdoor activity.",
+    message: "Breathing discomfort to people with lung or heart conditions.",
     icon: AlertTriangle,
   },
   Poor: {
+    pillBg: "#ffedd5",
+    pillText: "#c2410c",
+    badgeFill: "#f97316",
+    cardBorder: "#fdba74",
+    cardBg: "#fff7ed",
+    iconBg: "#f97316",
+    title: "Air Quality is Poor",
+    message: "Breathing discomfort to most people on prolonged exposure.",
+    icon: AlertTriangle,
+  },
+  "Very Poor": {
     pillBg: "#fee2e2",
     pillText: "#dc2626",
     badgeFill: "#ef4444",
     cardBorder: "#fca5a5",
     cardBg: "#fef2f2",
     iconBg: "#ef4444",
-    title: "Air Quality is Poor",
-    message: "Air quality is unhealthy, avoid outdoor activity.",
+    title: "Air Quality is Very Poor",
+    message: "Respiratory illness on prolonged exposure; avoid outdoor exertion.",
+    icon: AlertTriangle,
+  },
+  Severe: {
+    pillBg: "#fecdd3",
+    pillText: "#991b1b",
+    badgeFill: "#991b1b",
+    cardBorder: "#fda4af",
+    cardBg: "#fff1f2",
+    iconBg: "#991b1b",
+    title: "Air Quality is Severe",
+    message: "Affects healthy people and seriously impacts those with existing diseases.",
     icon: AlertTriangle,
   },
   Offline: {
@@ -274,6 +312,7 @@ function formatTooltipTime(iso: string): string {
 }
 
 export default function HomePage() {
+  const router = useRouter();
   const { data } = useLiveData();
   const secondsAgo = useSecondsAgo(data?.updatedAt);
 
@@ -291,7 +330,21 @@ export default function HomePage() {
       ? "Sensor offline"
       : `Live, updated ${secondsAgo ?? 0}s ago`;
 
-  const counts = summary?.counts ?? { total: 0, good: 0, moderate: 0, poor: 0, offline: 0 };
+  const counts =
+    nodes.length > 0
+      ? nodes.reduce(
+          (acc, n) => {
+            acc.total += 1;
+            const s = n.status ?? "Offline";
+            if (s === "Good") acc.good += 1;
+            else if (s === "Moderate") acc.moderate += 1;
+            else if (s === "Poor") acc.poor += 1;
+            else acc.offline += 1;
+            return acc;
+          },
+          { total: 0, good: 0, moderate: 0, poor: 0, offline: 0 }
+        )
+      : summary?.counts ?? { total: 0, good: 0, moderate: 0, poor: 0, offline: 0 };
   const pieData = [
     { value: counts.good, fill: "#22c55e" },
     { value: counts.moderate, fill: "#facc15" },
@@ -342,76 +395,82 @@ export default function HomePage() {
       iconColor: "#3b82f6",
     },
     {
-      label: "CO₂",
-      value: summary?.co2 ?? null,
-      unit: "ppm",
-      icon: CloudIcon,
+      label: "Noise",
+      value: summary?.noise ?? null,
+      unit: "dB",
+      icon: Volume2,
       tint: "#edf1f5",
       iconColor: "#64748b",
     },
   ] as const;
 
   return (
-    <div className="min-h-screen bg-[#f7f9fc]">
-      <main className="dashboard-shell mx-auto px-7 pb-8 pt-6">
+    <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_#ffffff_0%,_#f6f9fd_55%,_#edf3fa_100%)] xl:h-screen xl:overflow-hidden">
+      <main className="dashboard-shell mx-auto flex h-full flex-col px-6 pb-4 pt-4 sm:px-10 lg:px-12">
         <motion.section
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
-          className="mb-5 flex items-end justify-between"
+          className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-4"
         >
           <div>
-            <div className="mb-1.5 flex items-center gap-1.5 text-[13px] font-medium text-[#64748b]">
-              <MapPin size={14} className="text-[#2563eb]" />
+            <div className="mb-1 inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/80 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 shadow-2xs backdrop-blur-sm">
+              <MapPin size={12} className="text-[#2563eb]" />
               KIET Campus
             </div>
-            <h1 className="text-[40px] font-bold leading-[1.1] tracking-[-1.2px] text-[#0f172a]">
+            <h1 className="text-[30px] font-bold leading-[1.06] tracking-[-0.03em] text-[#0f172a] sm:text-[34px]">
               Campus Air Quality
             </h1>
-            <p className="mt-2 text-[14px] text-[#64748b]">
+            <p className="mt-0.5 text-[13px] text-[#64748b]">
               Real-time monitoring of air quality across campus
             </p>
           </div>
-          <div className="card flex h-[68px] items-center gap-3 px-4">
-            <span
-              className="group/dot relative flex h-2.5 w-2.5 items-center justify-center"
-              title={dotTooltip}
-              aria-label={dotTooltip}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Link
+              href="/nodes"
+              className="card flex h-[50px] items-center gap-2 px-4 text-[13px] font-semibold text-[#0f172a] transition-all hover:-translate-y-0.5 hover:border-slate-300/80 hover:shadow-[0_10px_28px_rgba(15,23,42,0.06)]"
             >
-              {!isStale && (
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#22c55e] opacity-75" />
-              )}
+              <Radio size={15} className="text-[#2563eb]" />
+              <span>Nodes</span>
+              <ArrowUpRight size={14} className="text-[#94a3b8]" />
+            </Link>
+            <div className="card flex h-[50px] items-center gap-3 px-4">
               <span
-                className={`relative inline-flex h-2.5 w-2.5 rounded-full ${
-                  isStale ? "bg-[#94a3b8]" : "bg-[#22c55e]"
-                }`}
-              />
-              <span className="pointer-events-none absolute -top-9 left-1/2 z-40 -translate-x-1/2 whitespace-nowrap rounded-md bg-[#0f172a] px-2 py-1 text-[11px] font-medium text-white opacity-0 shadow-md transition-opacity group-hover/dot:opacity-100">
-                {dotTooltip}
+                className="group/dot relative flex h-2.5 w-2.5 items-center justify-center"
+                title={dotTooltip}
+                aria-label={dotTooltip}
+              >
+                <span
+                  className="relative inline-flex h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: statusTheme.badgeFill }}
+                />
+                <span className="pointer-events-none absolute -top-9 left-1/2 z-40 -translate-x-1/2 whitespace-nowrap rounded-md bg-[#0f172a] px-2 py-1 text-[11px] font-medium text-white opacity-0 shadow-md transition-opacity group-hover/dot:opacity-100">
+                  {dotTooltip}
+                </span>
               </span>
-            </span>
-            <span className="text-[13px] font-semibold text-[#334155]">
-              Overall Air Quality
-            </span>
-            <span
-              className="rounded-full px-3 py-1.5 text-[13px] font-bold"
-              style={{
-                backgroundColor: statusTheme.pillBg,
-                color: statusTheme.pillText,
-              }}
-            >
-              {overallStatus}
-            </span>
-            <button
-              title={`AQI scale: 0–50 Good, 51–100 Moderate, 101+ Poor · ${dotTooltip}`}
-              className="flex h-5 w-5 items-center justify-center rounded-full border border-[#dbe3ed] text-[#94a3b8]"
-            >
-              <Info size={12} />
-            </button>
+              <span className="text-[13px] font-semibold text-[#334155]">
+                Overall Air Quality
+              </span>
+              <span
+                className="rounded-full px-3 py-1.5 text-[13px] font-bold"
+                style={{
+                  backgroundColor: statusTheme.pillBg,
+                  color: statusTheme.pillText,
+                }}
+              >
+                {overallStatus}
+              </span>
+              <button
+                title={`AQI scale: 0–50 Good, 51–100 Moderate, 101+ Poor · ${dotTooltip}`}
+                className="flex h-5 w-5 items-center justify-center rounded-full border border-[#dbe3ed] text-[#94a3b8]"
+              >
+                <Info size={12} />
+              </button>
+            </div>
           </div>
         </motion.section>
 
         <motion.section
-          className="kpi-grid grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6"
+          className="kpi-grid grid shrink-0 grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6"
           aria-label="Air quality key metrics"
         >
           {kpis.map((kpi, index) => {
@@ -423,39 +482,35 @@ export default function HomePage() {
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: 0.08 + index * 0.06 }}
                 whileHover={{ y: -2 }}
-                className="kpi-card card flex items-center px-4"
+                className="kpi-card card flex items-center gap-3 px-3.5 py-2.5 transition-all hover:-translate-y-0.5 hover:border-slate-300/80 hover:shadow-[0_10px_28px_rgba(15,23,42,0.06)]"
               >
                 <div
-                  className="mr-3 flex h-14 w-14 shrink-0 items-center justify-center rounded-[12px]"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
                   style={{ background: kpi.tint }}
                 >
                   <Icon
-                    size={25}
+                    size={21}
                     color={kpi.iconColor}
                     style={{ color: kpi.iconColor }}
                     strokeWidth={2}
                   />
                 </div>
-                <div className="min-w-0">
-                  <div className="text-[12px] font-medium text-[#64748b]">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11.5px] font-semibold tracking-[-0.01em] text-[#64748b]">
                     {kpi.label}
                   </div>
                   <div className="mt-0.5 flex items-baseline gap-1.5">
-                    <span
-                      className={`${
-                        kpi.label === "AQI" ? "text-[24px]" : "text-[26px]"
-                      } font-bold leading-none tracking-[-0.5px]`}
-                    >
+                    <span className="text-[25px] font-bold leading-none tracking-[-0.03em] text-[#0f172a] tabular-nums">
                       <CountNumber value={kpi.value} />
                     </span>
                     {kpi.unit && (
-                      <span className="whitespace-nowrap text-[11px] text-[#94a3b8]">
+                      <span className="whitespace-nowrap text-[12px] font-medium text-[#94a3b8]">
                         {kpi.unit}
                       </span>
                     )}
                     {"pill" in kpi && kpi.pill && (
                       <span
-                        className="ml-1 rounded-full px-2 py-1 text-[10px] font-bold"
+                        className="ml-1 rounded-full px-2 py-0.5 text-[11px] font-bold"
                         style={{
                           backgroundColor: statusTheme.pillBg,
                           color: statusTheme.pillText,
@@ -471,19 +526,19 @@ export default function HomePage() {
           })}
         </motion.section>
 
-        <section className="middle-grid mt-4 grid grid-cols-12 gap-4">
+        <section className="middle-grid mt-3 grid shrink-0 grid-cols-12 gap-3.5">
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.45 }}
-            className="middle-card card col-span-12 px-5 py-4 xl:col-span-6"
+            className="middle-card card col-span-12 px-5 py-3.5 xl:col-span-6"
           >
-            <div className="flex h-7 items-center gap-2">
+            <div className="flex h-6 items-center gap-2">
               <BarChart3 size={16} className="text-[#64748b]" />
               <span className="text-[14px] font-bold">AQI Trend</span>
               <span className="text-[12px] text-[#94a3b8]">(Last 24 Hours)</span>
             </div>
-            <div className="h-[130px]">
+            <div className="h-[118px]">
               <ChartContainer>
                 <AreaChart
                   data={history}
@@ -554,14 +609,14 @@ export default function HomePage() {
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.52 }}
-            className="middle-card card col-span-6 px-5 py-4 xl:col-span-3"
+            className="middle-card card col-span-6 px-5 py-3.5 xl:col-span-3"
           >
-            <div className="flex h-7 items-center gap-2">
+            <div className="flex h-6 items-center gap-2">
               <Layers size={16} className="text-[#64748b]" />
               <span className="text-[14px] font-bold">Nodes Overview</span>
             </div>
-            <div className="flex h-[158px] items-center">
-              <div className="relative h-[150px] w-[150px]">
+            <div className="flex h-[126px] items-center">
+              <div className="relative h-[124px] w-[124px]">
                 <ChartContainer>
                   <PieChart>
                     <Pie
@@ -571,8 +626,8 @@ export default function HomePage() {
                           : [{ value: 1, fill: "#e2e8f0" }]
                       }
                       dataKey="value"
-                      innerRadius={58}
-                      outerRadius={76}
+                      innerRadius={44}
+                      outerRadius={58}
                       paddingAngle={pieData.length > 1 ? 3 : 0}
                       cornerRadius={5}
                       startAngle={90}
@@ -584,19 +639,22 @@ export default function HomePage() {
                   </PieChart>
                 </ChartContainer>
                 <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="text-[28px] font-bold leading-none">
+                  <span className="text-[30px] font-bold leading-none tracking-tight text-[#0f172a] tabular-nums">
                     {nodes.length}
                   </span>
-                  <span className="mt-1 text-[13px] font-medium text-[#64748b]">
+                  <span className="mt-1 text-[12px] font-semibold text-[#64748b]">
                     Nodes
                   </span>
                 </div>
               </div>
-              <div className="ml-2 flex flex-1 flex-col gap-3 text-[12px] text-[#64748b]">
+              <div className="ml-2 flex flex-1 flex-col gap-2.5 text-[12px] text-[#64748b]">
                 {[
                   ["#22c55e", "Good", counts.good],
                   ["#facc15", "Moderate", counts.moderate],
                   ["#ef4444", "Poor", counts.poor],
+                  ...(counts.offline > 0
+                    ? [["#94a3b8", "Offline", counts.offline]]
+                    : []),
                 ].map(([color, label, value]) => (
                   <div key={String(label)} className="flex items-center">
                     <span
@@ -617,20 +675,26 @@ export default function HomePage() {
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.58 }}
-            className="middle-card col-span-6 rounded-[16px] border px-5 py-5 xl:col-span-3"
+            className="middle-card col-span-6 flex flex-col justify-center rounded-[18px] border px-6 py-5 shadow-[0_4px_20px_rgba(15,23,42,0.03)] backdrop-blur-md xl:col-span-3"
             style={{
               borderColor: statusTheme.cardBorder,
-              backgroundColor: statusTheme.cardBg,
+              background: statusTheme.cardBg,
             }}
           >
             <div
-              className="mb-4 flex h-9 w-9 items-center justify-center rounded-full"
+              className="mb-3 flex h-8 w-8 items-center justify-center rounded-full"
               style={{ backgroundColor: statusTheme.iconBg }}
             >
-              <StatusIcon size={20} strokeWidth={3} className="text-white" />
+              <StatusIcon
+                size={16}
+                strokeWidth={2.75}
+                className={overallStatus === "Good" ? "text-[#15803d]" : "text-white"}
+              />
             </div>
-            <h2 className="text-[17px] font-bold">{statusTheme.title}</h2>
-            <p className="mt-2 max-w-[280px] text-[12px] leading-5 text-[#64748b]">
+            <h2 className="text-[18px] font-bold tracking-[-0.02em] text-[#0f172a]">
+              {statusTheme.title}
+            </h2>
+            <p className="mt-1.5 max-w-[215px] text-[12.5px] leading-[1.45] text-[#475569]">
               {statusTheme.message}
             </p>
           </motion.div>
@@ -640,15 +704,18 @@ export default function HomePage() {
           initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.65 }}
-          className="map-card card group relative mt-4 p-3"
+          className="map-card group relative mt-3 flex min-h-0 flex-1 items-end justify-center"
         >
-          <div className="flex h-full flex-col">
-            <CampusMapSvg />
+          <div className="flex h-full w-full items-end justify-center">
+            <CampusMapSvg
+              seamless
+              onSelectNode={(id) => router.push(`/nodes?node=${id}`)}
+            />
             <button
               type="button"
               title="Switch campus view"
               aria-label="Switch campus view"
-              className="absolute bottom-5 right-5 z-30 flex h-9 w-9 items-center justify-center rounded-lg border border-[#e2e8f0] bg-white text-[#64748b] opacity-0 shadow-sm transition-opacity group-hover:opacity-100"
+              className="absolute bottom-5 right-5 z-30 flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white/85 text-[#64748b] opacity-0 shadow-sm backdrop-blur-md transition-opacity group-hover:opacity-100"
             >
               <Layers size={16} />
             </button>

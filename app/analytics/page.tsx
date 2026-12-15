@@ -58,8 +58,11 @@ const METRIC_TABS: Array<{
 
 const STATUS_PILL_STYLES: Record<AqiStatus, { bg: string; text: string }> = {
   Good: { bg: "#dcfce7", text: "#16a34a" },
+  Satisfactory: { bg: "#ecfccb", text: "#4d7c0f" },
   Moderate: { bg: "#fef9c3", text: "#a16207" },
-  Poor: { bg: "#fee2e2", text: "#dc2626" },
+  Poor: { bg: "#ffedd5", text: "#c2410c" },
+  "Very Poor": { bg: "#fee2e2", text: "#dc2626" },
+  Severe: { bg: "#fecdd3", text: "#991b1b" },
   Offline: { bg: "#f1f5f9", text: "#64748b" },
 };
 
@@ -1120,7 +1123,7 @@ export default function AnalyticsPage() {
                               : "bg-[#f1f5f9] text-[#64748b]"
                           }`}
                         >
-                          {node.isLive ? "ThingSpeak Live" : "Simulated"}
+                          {node.isLive ? "KTOP Live" : "Offline"}
                         </span>
                       </td>
                       <td className="px-4 py-3.5 text-right">

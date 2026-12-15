@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 
 export async function POST() {
-  return NextResponse.json({ ok: true, source: "ThingSpeak", demoMode: true, message: "No channels configured; demo data retained." });
+  return NextResponse.json({
+    ok: true,
+    source: "ktop",
+    message: "Live telemetry is polled directly from KTOP Read API endpoints.",
+  });
 }

@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { connection } from "next/server";
 import { getNodeDetailLive } from "@/lib/nodes-server";
-import { NO_CACHE_HEADERS, readThingSpeakEnv } from "../../_thingspeakEnv";
+
+const NO_CACHE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+  Pragma: "no-cache",
+  Expires: "0",
+};
 
 export async function GET(
   _request: Request,
@@ -11,17 +16,15 @@ export async function GET(
   const { id } = await params;
   const nodeId = Number(id);
 
-  if (!Number.isInteger(nodeId) || nodeId < 1 || nodeId > 9) {
+  if (!Number.isInteger(nodeId) || nodeId < 1) {
     return NextResponse.json(
       { error: "Node not found" },
       { status: 404, headers: NO_CACHE_HEADERS }
     );
   }
 
-  const env = readThingSpeakEnv();
-
   try {
-    const detail = await getNodeDetailLive(nodeId, env);
+    const detail = await getNodeDetailLive(nodeId);
     if (!detail) {
       return NextResponse.json(
         { error: "Node not found" },

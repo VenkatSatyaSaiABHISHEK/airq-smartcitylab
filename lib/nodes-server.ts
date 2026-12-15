@@ -1,49 +1,75 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getAqiFromPm25, getAqiStatus, type AqiStatus } from "./aqi";
 import {
-  FIELD_KEYWORD_MAP,
-  NODES,
-  type LiveNodeReading,
-  type MetricKey,
-  type NodeConfig,
-  type NodeCounts,
-  type NodeDetailApiResponse,
-  type NodeDetailStats,
-  type NodeHistoryPoint,
-  type NodeMetricStats,
-  type NodesApiResponse,
+  getConfiguredKtopNodeSecrets,
+  type KtopEnvNodeSecret,
+} from "./admin-env";
+import { getAqiStatus, getCombinedAqi, type AqiStatus } from "./aqi";
+import {
+  DEFAULT_NODE_POSITIONS,
+  type NodePositionsStore,
+} from "./node-positions";
+import type {
+  LiveNodeReading,
+  NodeCounts,
+  NodeDetailApiResponse,
+  NodeDetailStats,
+  NodeHistoryPoint,
+  NodeMetricStats,
+  NodesApiResponse,
 } from "./nodes";
 
-export type ThingSpeakEnvConfig = {
-  mode: "single" | "multi";
-  defaultChannelId: string;
-  defaultReadKey: string;
-  nodeChannels: Record<number, { channelId: string; readKey: string }>;
-};
-
-type ThingSpeakChannelMeta = Record<string, unknown>;
-type ThingSpeakFeed = Record<string, unknown> & { created_at?: string };
-
-type ThingSpeakHistoryResponse = {
-  channel?: ThingSpeakChannelMeta;
-  feeds?: ThingSpeakFeed[];
-};
-
-type RawChannelPayload = {
-  channel?: ThingSpeakChannelMeta;
-  lastFeed: ThingSpeakFeed | null;
-  feeds: ThingSpeakFeed[];
-};
-
-const STALE_THRESHOLD_MS = 5 * 60 * 1000;
-const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+const KTOP_API_BASE = "https://ktop.kietscl.tech/api/public/v1";
+const POSITIONS_FILE = path.join(process.cwd(), "lib", "node-positions.json");
+const STALE_THRESHOLD_MS = 15 * 60 * 1000;
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
-const lastGoodChannelData = new Map<string, RawChannelPayload>();
-let lastGoodNodesResponse: NodesApiResponse | null = null;
-const lastGoodHistories = new Map<number, NodeHistoryPoint[]>();
-const lastGoodNodeDetail = new Map<number, NodeDetailApiResponse>();
+type KtopNodeMeta = {
+  node_number?: string;
+  name?: string;
+  location?: string;
+  category?: { name?: string; slug?: string } | null;
+  status?: string;
+  update_interval_seconds?: number;
+  last_seen_at?: string;
+};
+
+type KtopReadingData = {
+  pm2_5?: number | string | null;
+  pm25?: number | string | null;
+  pm10?: number | string | null;
+  temperature?: number | string | null;
+  temp?: number | string | null;
+  humidity?: number | string | null;
+  co2?: number | string | null;
+  noise?: number | string | null;
+};
+
+type KtopReadingItem = {
+  entry_id?: number;
+  timestamp?: string;
+  data?: KtopReadingData;
+};
+
+type KtopNodeResponse = {
+  success?: boolean;
+  node?: KtopNodeMeta;
+  latest?: KtopReadingItem | null;
+  readings?: KtopReadingItem[];
+};
+
+type KtopReadingsResponse = {
+  success?: boolean;
+  node?: KtopNodeMeta;
+  readings?: KtopReadingItem[];
+};
+
+type CachedNodePayload = {
+  reading: LiveNodeReading;
+  history: NodeHistoryPoint[];
+};
+
+const lastGoodNodeCache = new Map<string, CachedNodePayload>();
 
 function checkPublicFileExists(relativePath: string): boolean {
   try {
@@ -54,44 +80,30 @@ function checkPublicFileExists(relativePath: string): boolean {
   }
 }
 
-export function parseThingSpeakNumber(value: unknown): number | null {
+function readNodePositionsSync(): NodePositionsStore {
+  try {
+    const raw = fs.readFileSync(POSITIONS_FILE, "utf8");
+    const parsed = JSON.parse(raw) as Partial<NodePositionsStore>;
+    return {
+      campus: { ...DEFAULT_NODE_POSITIONS.campus, ...(parsed.campus ?? {}) },
+      explore: { ...DEFAULT_NODE_POSITIONS.explore, ...(parsed.explore ?? {}) },
+      real: { ...DEFAULT_NODE_POSITIONS.real, ...(parsed.real ?? {}) },
+    };
+  } catch {
+    return DEFAULT_NODE_POSITIONS;
+  }
+}
+
+function parseNum(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
-  const num = parseFloat(String(value));
+  const num = typeof value === "number" ? value : Number.parseFloat(String(value));
   return Number.isFinite(num) ? num : null;
 }
 
-function isConfiguredChannel(channelId: string, readKey: string): boolean {
-  return (
-    Boolean(channelId) &&
-    channelId !== "PUT_YOUR_CHANNEL_ID_HERE" &&
-    Boolean(readKey)
-  );
-}
-
-export function buildAutoFieldMap(
-  channel: ThingSpeakChannelMeta | undefined,
-  explicitMap: Partial<Record<MetricKey, string>>
-): Partial<Record<MetricKey, string>> {
-  const map: Partial<Record<MetricKey, string>> = { ...explicitMap };
-  if (Object.keys(explicitMap).length > 0 || !channel) {
-    return map;
-  }
-
-  for (let i = 1; i <= 8; i++) {
-    const fieldKey = `field${i}`;
-    const rawName = channel[fieldKey];
-    if (typeof rawName !== "string" || !rawName.trim()) continue;
-    const normalized = rawName.trim().toLowerCase();
-
-    for (const [keyword, metric] of Object.entries(FIELD_KEYWORD_MAP)) {
-      if (normalized.includes(keyword.toLowerCase()) && !map[metric]) {
-        map[metric] = fieldKey;
-        break;
-      }
-    }
-  }
-
-  return map;
+function roundMetric(value: number | null, decimals = 1): number | null {
+  if (value === null || !Number.isFinite(value)) return null;
+  const factor = 10 ** decimals;
+  return Math.round(value * factor) / factor;
 }
 
 export function formatTimeLabel(isoDate: string): string {
@@ -102,336 +114,156 @@ export function formatTimeLabel(isoDate: string): string {
   return `${hours}:${minutes}`;
 }
 
-function parseFeedWithMap(
-  feed: ThingSpeakFeed,
-  fieldMap: Partial<Record<MetricKey, string>>
-): Omit<NodeHistoryPoint, "time"> | null {
-  if (!feed || typeof feed !== "object" || typeof feed.created_at !== "string") {
-    return null;
-  }
+function parseKtopReadingPoint(item: KtopReadingItem): NodeHistoryPoint | null {
+  if (!item || typeof item.timestamp !== "string" || !item.data) return null;
+  const pm25 = roundMetric(parseNum(item.data.pm2_5 ?? item.data.pm25), 1);
+  const pm10 = roundMetric(parseNum(item.data.pm10), 1);
+  const temperature = roundMetric(
+    parseNum(item.data.temperature ?? item.data.temp),
+    1
+  );
+  const humidity = roundMetric(parseNum(item.data.humidity), 0);
+  const co2 = roundMetric(parseNum(item.data.co2), 0);
+  const noise = roundMetric(parseNum(item.data.noise), 1);
 
-  const pm25 = fieldMap.pm25 ? parseThingSpeakNumber(feed[fieldMap.pm25]) : null;
-  const pm10 = fieldMap.pm10 ? parseThingSpeakNumber(feed[fieldMap.pm10]) : null;
-  const temperature = fieldMap.temperature
-    ? parseThingSpeakNumber(feed[fieldMap.temperature])
-    : null;
-  const humidity = fieldMap.humidity
-    ? parseThingSpeakNumber(feed[fieldMap.humidity])
-    : null;
-  const co2 = fieldMap.co2 ? parseThingSpeakNumber(feed[fieldMap.co2]) : null;
-  const rawAqi = fieldMap.aqi ? parseThingSpeakNumber(feed[fieldMap.aqi]) : null;
-
-  const allValuesNull =
+  if (
     pm25 === null &&
     pm10 === null &&
     temperature === null &&
     humidity === null &&
-    co2 === null &&
-    rawAqi === null;
-
-  if (allValuesNull) {
+    co2 === null
+  ) {
     return null;
   }
 
-  const aqi =
-    rawAqi !== null
-      ? Math.round(rawAqi)
-      : pm25 !== null
-        ? getAqiFromPm25(pm25)
-        : 0;
-
+  const aqi = getCombinedAqi(pm25, pm10);
   return {
-    createdAt: feed.created_at,
-    aqi,
-    pm25: pm25 !== null ? Math.round(pm25 * 10) / 10 : null,
-    pm10: pm10 !== null ? Math.round(pm10 * 10) / 10 : null,
-    temperature: temperature !== null ? Math.round(temperature * 10) / 10 : null,
-    humidity: humidity !== null ? Math.round(humidity * 10) / 10 : null,
-    co2: co2 !== null ? Math.round(co2) : null,
-    demo: false,
-    status: getAqiStatus(aqi),
-  };
-}
-
-async function fetchRawChannel(
-  channelId: string,
-  readKey: string
-): Promise<RawChannelPayload> {
-  if (!isConfiguredChannel(channelId, readKey)) {
-    throw new Error("ThingSpeak channel credentials not configured");
-  }
-
-  const encodedId = encodeURIComponent(channelId);
-  const encodedKey = encodeURIComponent(readKey);
-  const cacheKey = `${channelId}:${readKey}`;
-
-  const lastUrl = `https://api.thingspeak.com/channels/${encodedId}/feeds/last.json?api_key=${encodedKey}`;
-  const historyUrl = `https://api.thingspeak.com/channels/${encodedId}/feeds.json?api_key=${encodedKey}&results=500`;
-
-  const [lastRes, historyRes] = await Promise.all([
-    fetch(lastUrl, { cache: "no-store" }),
-    fetch(historyUrl, { cache: "no-store" }),
-  ]);
-
-  if (!lastRes.ok || !historyRes.ok) {
-    throw new Error(
-      `ThingSpeak HTTP error: last=${lastRes.status}, history=${historyRes.status}`
-    );
-  }
-
-  const lastJson = (await lastRes.json()) as ThingSpeakFeed | number;
-  const historyJson = (await historyRes.json()) as
-    | ThingSpeakHistoryResponse
-    | number;
-
-  if (
-    typeof historyJson !== "object" ||
-    historyJson === null ||
-    !Array.isArray(historyJson.feeds)
-  ) {
-    throw new Error("Invalid ThingSpeak response");
-  }
-
-  const feeds = historyJson.feeds
-    .filter((feed) => {
-      if (!feed.created_at) return false;
-      return !Number.isNaN(Date.parse(feed.created_at));
-    })
-    .sort((a, b) => Date.parse(a.created_at!) - Date.parse(b.created_at!));
-
-  const lastFeed =
-    typeof lastJson === "object" && lastJson !== null ? lastJson : null;
-
-  const payload: RawChannelPayload = {
-    channel: historyJson.channel,
-    lastFeed,
-    feeds,
-  };
-  lastGoodChannelData.set(cacheKey, payload);
-  return payload;
-}
-
-function buildDemoNodeReading(
-  config: NodeConfig,
-  options?: { forceOffline?: boolean }
-): LiveNodeReading {
-  const nowIso = new Date().toISOString();
-  const base = config.demoBaseline;
-  const photoAvailable = checkPublicFileExists(config.photo);
-
-  if (options?.forceOffline) {
-    return {
-      id: config.id,
-      name: config.name,
-      location: config.location,
-      description: config.description,
-      photo: config.photo,
-      photoAvailable,
-      position3D: config.position3D,
-      mapPosition: config.mapPosition,
-      x: config.mapPosition.x,
-      y: config.mapPosition.y,
-      aqi: base.aqi,
-      pm25: base.pm25,
-      pm10: base.pm10,
-      temperature: base.temperature,
-      humidity: base.humidity,
-      co2: base.co2,
-      status: "Offline",
-      isLive: false,
-      stale: true,
-      updatedAt: nowIso,
-    };
-  }
-
-  const delta = Math.floor(Math.random() * 5) - 2;
-  const aqi = Math.max(1, base.aqi + delta);
-  const pm25 = Math.max(1, Math.round((base.pm25 + delta * 0.5) * 10) / 10);
-  const pm10 = Math.max(1, Math.round((base.pm10 + delta * 0.7) * 10) / 10);
-
-  return {
-    id: config.id,
-    name: config.name,
-    location: config.location,
-    description: config.description,
-    photo: config.photo,
-    photoAvailable,
-    position3D: config.position3D,
-    mapPosition: config.mapPosition,
-    x: config.mapPosition.x,
-    y: config.mapPosition.y,
+    createdAt: item.timestamp,
+    time: formatTimeLabel(item.timestamp),
     aqi,
     pm25,
     pm10,
-    temperature: base.temperature,
-    humidity: base.humidity,
-    co2: base.co2,
+    temperature,
+    humidity,
+    co2,
+    noise,
     status: getAqiStatus(aqi),
-    isLive: false,
-    stale: false,
-    updatedAt: nowIso,
   };
 }
 
-function buildDemoHistoryForNode(
-  config: NodeConfig,
-  latestReading: LiveNodeReading
-): NodeHistoryPoint[] {
-  const now = Date.now();
-  const points = 48;
-  const base = config.demoBaseline;
-  const history: NodeHistoryPoint[] = [];
-
-  for (let i = 0; i < points; i++) {
-    const ts = new Date(now - (points - 1 - i) * 30 * 60 * 1000);
-    const wave = Math.round(Math.sin((i + config.id * 2) * 0.45) * 6);
-    const isLast = i === points - 1;
-    const aqi = isLast
-      ? (latestReading.aqi ?? base.aqi)
-      : Math.max(5, base.aqi + wave);
-    const pm25 = isLast
-      ? latestReading.pm25
-      : Math.max(1, Math.round((base.pm25 + wave * 0.45) * 10) / 10);
-    const pm10 = isLast
-      ? latestReading.pm10
-      : Math.max(1, Math.round((base.pm10 + wave * 0.6) * 10) / 10);
-    const temperature = isLast
-      ? latestReading.temperature
-      : Math.round((base.temperature + Math.sin(i * 0.25) * 1.5) * 10) / 10;
-    const humidity = isLast
-      ? latestReading.humidity
-      : Math.round(base.humidity - Math.sin(i * 0.25) * 3);
-    const co2 = isLast ? latestReading.co2 : Math.round(base.co2 + wave * 2);
-
-    history.push({
-      createdAt: ts.toISOString(),
-      time: formatTimeLabel(ts.toISOString()),
-      aqi,
-      pm25,
-      pm10,
-      temperature,
-      humidity,
-      co2,
-      demo: true,
-      status: getAqiStatus(aqi),
-    });
-  }
-
-  return history;
+function getPinForNode(
+  nodeId: number,
+  nodeNumber: string,
+  positions: NodePositionsStore
+): { x: number; y: number } {
+  const byNumber = positions.campus[nodeNumber];
+  if (byNumber) return byNumber;
+  const byId = positions.campus[String(nodeId)];
+  if (byId) return byId;
+  return { x: 50, y: 50 };
 }
 
-function resolveNodeSource(
-  config: NodeConfig,
-  env: ThingSpeakEnvConfig
-): {
-  channelId: string;
-  readKey: string;
-  fieldMap: Partial<Record<MetricKey, string>>;
-  shouldUseLive: boolean;
-} {
-  if (env.mode === "multi") {
-    const perNode = env.nodeChannels[config.id];
-    const channelId =
-      perNode?.channelId ||
-      config.thingspeak.channelId ||
-      (config.id === 1 ? env.defaultChannelId : "");
-    const readKey =
-      perNode?.readKey ||
-      config.thingspeak.readKey ||
-      (config.id === 1 ? env.defaultReadKey : "");
+function mapPinTo3D(pin: { x: number; y: number }): [number, number, number] {
+  const x3d = Math.round((((pin.x - 50) / 50) * 7.5) * 100) / 100;
+  const z3d = Math.round((((pin.y - 50) / 50) * 4.5) * 100) / 100;
+  return [x3d, 0, z3d];
+}
 
-    return {
-      channelId,
-      readKey,
-      fieldMap: config.thingspeak.fieldMap,
-      shouldUseLive: config.id === 1 || Boolean(channelId),
-    };
-  }
-
-  const hasExplicitFields = Object.keys(config.thingspeak.fieldMap).length > 0;
-  return {
-    channelId: config.thingspeak.channelId || env.defaultChannelId,
-    readKey: config.thingspeak.readKey || env.defaultReadKey,
-    fieldMap: config.thingspeak.fieldMap,
-    shouldUseLive: config.id === 1 || hasExplicitFields,
+async function fetchKtopNodeLive(
+  secret: KtopEnvNodeSecret,
+  positions: NodePositionsStore
+): Promise<CachedNodePayload> {
+  const encodedNode = encodeURIComponent(secret.rawNodeNumber);
+  const headers = {
+    "x-api-key": secret.apiKey,
   };
-}
 
-function buildReadingFromRaw(
-  config: NodeConfig,
-  raw: RawChannelPayload,
-  explicitFieldMap: Partial<Record<MetricKey, string>>,
-  forceStale = false
-): { reading: LiveNodeReading; history: NodeHistoryPoint[] } | null {
-  const fieldMap = buildAutoFieldMap(raw.channel, explicitFieldMap);
-  const photoAvailable = checkPublicFileExists(config.photo);
+  const [nodeRes, readingsRes] = await Promise.all([
+    fetch(`${KTOP_API_BASE}/nodes/${encodedNode}`, {
+      headers,
+      cache: "no-store",
+    }),
+    fetch(`${KTOP_API_BASE}/nodes/${encodedNode}/readings?limit=100`, {
+      headers,
+      cache: "no-store",
+    }),
+  ]);
 
-  const parsedAll: NodeHistoryPoint[] = [];
-  for (const feed of raw.feeds) {
-    const parsed = parseFeedWithMap(feed, fieldMap);
-    if (!parsed) continue;
-    parsedAll.push({
-      ...parsed,
-      time: formatTimeLabel(parsed.createdAt),
-    });
+  if (!nodeRes.ok) {
+    throw new Error(`KTOP node ${secret.rawNodeNumber} HTTP ${nodeRes.status}`);
   }
 
-  parsedAll.sort(
-    (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)
-  );
-
-  const now = Date.now();
-  const cutoff24h = now - TWENTY_FOUR_HOURS_MS;
-  const recent24h = parsedAll.filter(
-    (pt) => Date.parse(pt.createdAt) >= cutoff24h
-  );
-  let history = recent24h.length > 0 ? recent24h : parsedAll.slice(-100);
-
-  let latest = raw.lastFeed ? parseFeedWithMap(raw.lastFeed, fieldMap) : null;
-  if (!latest && history.length > 0) {
-    latest = history[history.length - 1];
+  const nodeJson = (await nodeRes.json()) as KtopNodeResponse;
+  if (!nodeJson?.success || !nodeJson.node) {
+    throw new Error(`Invalid KTOP response for ${secret.rawNodeNumber}`);
   }
 
-  if (!latest) return null;
+  const readingsJson = readingsRes.ok
+    ? ((await readingsRes.json()) as KtopReadingsResponse)
+    : null;
 
-  if (history.length === 0) {
-    history = [
-      {
-        ...latest,
-        time: formatTimeLabel(latest.createdAt),
-      },
-    ];
-  }
+  const rawReadings =
+    readingsJson?.readings && readingsJson.readings.length > 0
+      ? readingsJson.readings
+      : nodeJson.readings ?? (nodeJson.latest ? [nodeJson.latest] : []);
 
-  const latestTs = Date.parse(latest.createdAt);
-  const isStale =
-    forceStale || Number.isNaN(latestTs) || now - latestTs > STALE_THRESHOLD_MS;
-  const status: AqiStatus = isStale ? "Offline" : getAqiStatus(latest.aqi);
+  const history = rawReadings
+    .map(parseKtopReadingPoint)
+    .filter((pt): pt is NodeHistoryPoint => pt !== null)
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
+  const latestPoint = nodeJson.latest
+    ? parseKtopReadingPoint(nodeJson.latest)
+    : history[history.length - 1] ?? null;
+
+  const meta = nodeJson.node;
+  const nodeNumber = meta.node_number ?? secret.rawNodeNumber;
+  const displayName = meta.name?.trim() || `Node ${nodeNumber}`;
+  const location = meta.location?.trim() || `Location ${nodeNumber}`;
+  const categoryName = meta.category?.name?.trim() || "Outdoor Air Quality";
+  const updatedAt =
+    latestPoint?.createdAt ?? meta.last_seen_at ?? new Date().toISOString();
+
+  const ageMs = Date.now() - Date.parse(updatedAt);
+  const isApiOffline =
+    typeof meta.status === "string" && meta.status.toLowerCase() === "offline";
+  const stale =
+    isApiOffline || !latestPoint || (!Number.isNaN(ageMs) && ageMs > STALE_THRESHOLD_MS);
+
+  const status: AqiStatus =
+    isApiOffline || !latestPoint ? "Offline" : latestPoint.status;
+
+  const pin = getPinForNode(secret.nodeId, nodeNumber, positions);
+  const photoRel = `/nodes/node-${secret.nodeId}.jpg`;
 
   const reading: LiveNodeReading = {
-    id: config.id,
-    name: config.name,
-    location: config.location,
-    description: config.description,
-    photo: config.photo,
-    photoAvailable,
-    position3D: config.position3D,
-    mapPosition: config.mapPosition,
-    x: config.mapPosition.x,
-    y: config.mapPosition.y,
-    aqi: latest.aqi,
-    pm25: latest.pm25,
-    pm10: latest.pm10,
-    temperature: latest.temperature,
-    humidity: latest.humidity,
-    co2: latest.co2,
+    id: secret.nodeId,
+    nodeNumber,
+    name: displayName,
+    location,
+    description: `${categoryName} telemetry node (${nodeNumber}) at ${location}.`,
+    photo: photoRel,
+    photoAvailable: checkPublicFileExists(photoRel),
+    position3D: mapPinTo3D(pin),
+    mapPosition: pin,
+    x: pin.x,
+    y: pin.y,
+    aqi: latestPoint ? latestPoint.aqi : null,
+    pm25: latestPoint ? latestPoint.pm25 : null,
+    pm10: latestPoint ? latestPoint.pm10 : null,
+    temperature: latestPoint ? latestPoint.temperature : null,
+    humidity: latestPoint ? latestPoint.humidity : null,
+    co2: latestPoint ? latestPoint.co2 : null,
+    noise: latestPoint ? latestPoint.noise ?? null : null,
     status,
     isLive: true,
-    stale: isStale,
-    updatedAt: latest.createdAt,
+    stale,
+    updatedAt,
   };
 
-  return { reading, history };
+  const payload = { reading, history };
+  lastGoodNodeCache.set(secret.rawNodeNumber, payload);
+  return payload;
 }
 
 export function computeNodeCounts(nodes: LiveNodeReading[]): NodeCounts {
@@ -444,39 +276,85 @@ export function computeNodeCounts(nodes: LiveNodeReading[]): NodeCounts {
   };
 
   for (const node of nodes) {
-    if (node.status === "Good") counts.good += 1;
+    if (node.status === "Good" || node.status === "Satisfactory") counts.good += 1;
     else if (node.status === "Moderate") counts.moderate += 1;
-    else if (node.status === "Poor") counts.poor += 1;
-    else counts.offline += 1;
+    else if (
+      node.status === "Poor" ||
+      node.status === "Very Poor" ||
+      node.status === "Severe"
+    ) {
+      counts.poor += 1;
+    } else counts.offline += 1;
   }
 
   return counts;
 }
 
+function roundAvg(values: Array<number | null | undefined>, decimals = 0): number | null {
+  const valid = values.filter(
+    (v): v is number => v !== null && v !== undefined && Number.isFinite(v)
+  );
+  if (valid.length === 0) return null;
+  const avg = valid.reduce((sum, v) => sum + v, 0) / valid.length;
+  const factor = 10 ** decimals;
+  return Math.round(avg * factor) / factor;
+}
+
+/**
+ * Computes the single campus-wide summary from all active ENV nodes.
+ * Uses concentration averaging (mean PM2.5 and mean PM10 across online nodes)
+ * before applying US EPA AQI breakpoints.
+ */
+export function computeCampusSummary(nodes: LiveNodeReading[]) {
+  const counts = computeNodeCounts(nodes);
+  const onlineNodes = nodes.filter(
+    (n) => n.status !== "Offline" && (n.pm25 !== null || n.pm10 !== null || n.aqi !== null)
+  );
+  const source = onlineNodes.length > 0 ? onlineNodes : nodes;
+
+  const avgPm25 = roundAvg(source.map((n) => n.pm25), 1);
+  const avgPm10 = roundAvg(source.map((n) => n.pm10), 1);
+  const avgAqi =
+    avgPm25 !== null || avgPm10 !== null
+      ? getCombinedAqi(avgPm25, avgPm10)
+      : roundAvg(source.map((n) => n.aqi), 0) ?? 0;
+
+  const overallStatus: AqiStatus =
+    nodes.length === 0 || onlineNodes.length === 0 ? "Offline" : getAqiStatus(avgAqi);
+
+  return {
+    avgAqi,
+    avgPm25,
+    avgPm10,
+    temperature: roundAvg(source.map((n) => n.temperature), 1),
+    humidity: roundAvg(source.map((n) => n.humidity), 0),
+    co2: roundAvg(source.map((n) => n.co2), 0),
+    noise: roundAvg(source.map((n) => n.noise), 1),
+    overallStatus,
+    counts,
+  };
+}
+
 function computeStatValues(
   values: Array<number | null>,
-  decimals = 0
+  decimals = 1
 ): { min: number | null; max: number | null; avg: number | null } {
-  const valid = values.filter(
-    (v): v is number => v !== null && Number.isFinite(v)
-  );
+  const valid = values.filter((v): v is number => v !== null && Number.isFinite(v));
   if (valid.length === 0) return { min: null, max: null, avg: null };
   const factor = 10 ** decimals;
   const min = Math.round(Math.min(...valid) * factor) / factor;
   const max = Math.round(Math.max(...valid) * factor) / factor;
   const avg =
-    Math.round(
-      (valid.reduce((sum, v) => sum + v, 0) / valid.length) * factor
-    ) / factor;
+    Math.round((valid.reduce((s, v) => s + v, 0) / valid.length) * factor) / factor;
   return { min, max, avg };
 }
 
 function findPointOneHourAgo(
   history: NodeHistoryPoint[],
-  referenceIso: string
+  refIso: string
 ): NodeHistoryPoint | null {
   if (history.length === 0) return null;
-  const refTs = Date.parse(referenceIso);
+  const refTs = Date.parse(refIso);
   if (Number.isNaN(refTs)) return history[0];
   const targetTs = refTs - ONE_HOUR_MS;
 
@@ -508,30 +386,12 @@ export function computeNodeStats(
   history: NodeHistoryPoint[],
   current?: LiveNodeReading
 ): NodeDetailStats {
-  const aqiStats = computeStatValues(
-    history.map((h) => h.aqi),
-    0
-  );
-  const pm25Stats = computeStatValues(
-    history.map((h) => h.pm25),
-    1
-  );
-  const pm10Stats = computeStatValues(
-    history.map((h) => h.pm10),
-    1
-  );
-  const tempStats = computeStatValues(
-    history.map((h) => h.temperature),
-    1
-  );
-  const humStats = computeStatValues(
-    history.map((h) => h.humidity),
-    0
-  );
-  const co2Stats = computeStatValues(
-    history.map((h) => h.co2),
-    0
-  );
+  const aqiStats = computeStatValues(history.map((h) => h.aqi), 0);
+  const pm25Stats = computeStatValues(history.map((h) => h.pm25), 1);
+  const pm10Stats = computeStatValues(history.map((h) => h.pm10), 1);
+  const tempStats = computeStatValues(history.map((h) => h.temperature), 1);
+  const humStats = computeStatValues(history.map((h) => h.humidity), 0);
+  const co2Stats = computeStatValues(history.map((h) => h.co2), 0);
 
   let peakPoint: NodeHistoryPoint | null = null;
   for (const pt of history) {
@@ -556,16 +416,8 @@ export function computeNodeStats(
 
   const trend1h: NodeMetricStats = {
     aqi: diffMetric(current?.aqi ?? lastPt?.aqi ?? null, prev1h?.aqi ?? null, 0),
-    pm25: diffMetric(
-      current?.pm25 ?? lastPt?.pm25 ?? null,
-      prev1h?.pm25 ?? null,
-      1
-    ),
-    pm10: diffMetric(
-      current?.pm10 ?? lastPt?.pm10 ?? null,
-      prev1h?.pm10 ?? null,
-      1
-    ),
+    pm25: diffMetric(current?.pm25 ?? lastPt?.pm25 ?? null, prev1h?.pm25 ?? null, 1),
+    pm10: diffMetric(current?.pm10 ?? lastPt?.pm10 ?? null, prev1h?.pm10 ?? null, 1),
     temperature: diffMetric(
       current?.temperature ?? lastPt?.temperature ?? null,
       prev1h?.temperature ?? null,
@@ -618,93 +470,79 @@ export function computeNodeStats(
   };
 }
 
-export async function getAllNodesLive(
-  env: ThingSpeakEnvConfig
-): Promise<{
+export async function getAllNodesLive(): Promise<{
   response: NodesApiResponse;
   histories: Map<number, NodeHistoryPoint[]>;
 }> {
-  const channelFetches = new Map<string, Promise<RawChannelPayload>>();
+  const secrets = getConfiguredKtopNodeSecrets();
+  const positions = readNodePositionsSync();
   const histories = new Map<number, NodeHistoryPoint[]>();
   const nodes: LiveNodeReading[] = [];
 
-  for (const config of NODES) {
-    const source = resolveNodeSource(config, env);
+  const settled = await Promise.allSettled(
+    secrets.map((secret) => fetchKtopNodeLive(secret, positions))
+  );
 
-    if (!source.shouldUseLive) {
-      const demo = buildDemoNodeReading(config);
-      nodes.push(demo);
-      histories.set(config.id, buildDemoHistoryForNode(config, demo));
-      continue;
+  settled.forEach((result, idx) => {
+    const secret = secrets[idx];
+    if (result.status === "fulfilled") {
+      nodes.push(result.value.reading);
+      histories.set(result.value.reading.id, result.value.history);
+      return;
     }
 
-    const cacheKey = `${source.channelId}:${source.readKey}`;
-    if (!channelFetches.has(cacheKey)) {
-      channelFetches.set(
-        cacheKey,
-        fetchRawChannel(source.channelId, source.readKey)
-      );
+    const cached = lastGoodNodeCache.get(secret.rawNodeNumber);
+    if (cached) {
+      nodes.push({
+        ...cached.reading,
+        status: "Offline",
+        stale: true,
+      });
+      histories.set(cached.reading.id, cached.history);
+      return;
     }
 
-    try {
-      const raw = await channelFetches.get(cacheKey)!;
-      const parsed = buildReadingFromRaw(config, raw, source.fieldMap);
-      if (parsed) {
-        nodes.push(parsed.reading);
-        histories.set(config.id, parsed.history);
-        lastGoodHistories.set(config.id, parsed.history);
-      } else {
-        const offline = buildDemoNodeReading(config, { forceOffline: true });
-        const fallbackHistory =
-          lastGoodHistories.get(config.id) ??
-          buildDemoHistoryForNode(config, offline);
-        nodes.push(offline);
-        histories.set(config.id, fallbackHistory);
-      }
-    } catch {
-      const cachedRaw = lastGoodChannelData.get(cacheKey);
-      const parsedCached = cachedRaw
-        ? buildReadingFromRaw(config, cachedRaw, source.fieldMap, true)
-        : null;
+    const pin = getPinForNode(secret.nodeId, secret.rawNodeNumber, positions);
+    const photoRel = `/nodes/node-${secret.nodeId}.jpg`;
+    nodes.push({
+      id: secret.nodeId,
+      nodeNumber: secret.rawNodeNumber,
+      name: `Node ${secret.rawNodeNumber}`,
+      location: "Unavailable",
+      description: `KTOP telemetry node (${secret.rawNodeNumber}).`,
+      photo: photoRel,
+      photoAvailable: checkPublicFileExists(photoRel),
+      position3D: mapPinTo3D(pin),
+      mapPosition: pin,
+      x: pin.x,
+      y: pin.y,
+      aqi: null,
+      pm25: null,
+      pm10: null,
+      temperature: null,
+      humidity: null,
+      co2: null,
+      noise: null,
+      status: "Offline",
+      isLive: false,
+      stale: true,
+      updatedAt: new Date().toISOString(),
+    });
+    histories.set(secret.nodeId, []);
+  });
 
-      if (parsedCached) {
-        nodes.push(parsedCached.reading);
-        histories.set(config.id, parsedCached.history);
-        lastGoodHistories.set(config.id, parsedCached.history);
-      } else {
-        const prevNode = lastGoodNodesResponse?.nodes.find(
-          (n) => n.id === config.id
-        );
-        if (prevNode) {
-          const offlineNode = { ...prevNode, status: "Offline" as const, stale: true };
-          const fallbackHistory =
-            lastGoodHistories.get(config.id) ??
-            buildDemoHistoryForNode(config, offlineNode);
-          nodes.push(offlineNode);
-          histories.set(config.id, fallbackHistory);
-        } else {
-          const offline = buildDemoNodeReading(config, { forceOffline: true });
-          nodes.push(offline);
-          histories.set(config.id, buildDemoHistoryForNode(config, offline));
-        }
-      }
-    }
-  }
-
-  const node1 = nodes[0];
+  const primary = nodes[0];
   const counts = computeNodeCounts(nodes);
-  const anyLiveOffline = nodes.some((n) => n.isLive && n.stale);
 
   const response: NodesApiResponse = {
-    updatedAt: node1?.updatedAt ?? new Date().toISOString(),
-    stale: node1 ? node1.stale : anyLiveOffline,
-    mode: env.mode,
+    updatedAt: primary?.updatedAt ?? new Date().toISOString(),
+    stale: nodes.length === 0 ? true : nodes.every((n) => n.stale),
+    mode: nodes.length > 1 ? "multi" : "single",
     hasCampusGlb: checkPublicFileExists("models/campus.glb"),
     nodes,
     counts,
   };
 
-  lastGoodNodesResponse = response;
   return { response, histories };
 }
 
@@ -713,34 +551,28 @@ function attachCampusAverage(
   allNodes: LiveNodeReading[],
   allHistories: Map<number, NodeHistoryPoint[]>
 ): { enriched: NodeHistoryPoint[]; campusAvgAqi: number } {
-  const validAqis = allNodes
-    .map((n) => n.aqi)
-    .filter((v): v is number => v !== null && Number.isFinite(v));
-  const campusAvgAqi =
-    validAqis.length > 0
-      ? Math.round(validAqis.reduce((s, v) => s + v, 0) / validAqis.length)
-      : 0;
-
-  const otherLatestAvg =
-    allHistories.size > 0
-      ? Array.from(allHistories.values()).map((pts) => pts)
-      : [];
+  const campusSummary = computeCampusSummary(allNodes);
+  const campusAvgAqi = campusSummary.avgAqi;
+  const allSeries = Array.from(allHistories.values()).filter((pts) => pts.length > 0);
 
   const enriched = history.map((pt, idx) => {
-    const bucketValues: number[] = [];
-    for (const nodePts of otherLatestAvg) {
-      if (nodePts.length === 0) continue;
+    const pm25Bucket: number[] = [];
+    const pm10Bucket: number[] = [];
+    for (const nodePts of allSeries) {
       const mappedIdx = Math.min(
         nodePts.length - 1,
         Math.round((idx / Math.max(1, history.length - 1)) * (nodePts.length - 1))
       );
-      bucketValues.push(nodePts[mappedIdx].aqi);
+      const sample = nodePts[mappedIdx];
+      if (sample.pm25 !== null) pm25Bucket.push(sample.pm25);
+      if (sample.pm10 !== null) pm10Bucket.push(sample.pm10);
     }
+
+    const avgPm25 = roundAvg(pm25Bucket, 1);
+    const avgPm10 = roundAvg(pm10Bucket, 1);
     const pointCampusAvg =
-      bucketValues.length > 0
-        ? Math.round(
-            bucketValues.reduce((s, v) => s + v, 0) / bucketValues.length
-          )
+      avgPm25 !== null || avgPm10 !== null
+        ? getCombinedAqi(avgPm25, avgPm10)
         : campusAvgAqi;
 
     return {
@@ -753,60 +585,25 @@ function attachCampusAverage(
 }
 
 export async function getNodeDetailLive(
-  nodeId: number,
-  env: ThingSpeakEnvConfig
+  nodeId: number
 ): Promise<NodeDetailApiResponse | null> {
-  const config = NODES.find((n) => n.id === nodeId);
-  if (!config) return null;
+  const { response, histories } = await getAllNodesLive();
+  const node = response.nodes.find((n) => n.id === nodeId);
+  if (!node) return null;
 
-  try {
-    const { response, histories } = await getAllNodesLive(env);
-    const node = response.nodes.find((n) => n.id === nodeId);
-    if (!node) return null;
+  const rawHistory = histories.get(nodeId) ?? [];
+  const { enriched, campusAvgAqi } = attachCampusAverage(
+    rawHistory,
+    response.nodes,
+    histories
+  );
 
-    const rawHistory = histories.get(nodeId) ?? [];
-    const { enriched, campusAvgAqi } = attachCampusAverage(
-      rawHistory,
-      response.nodes,
-      histories
-    );
-
-    const detail: NodeDetailApiResponse = {
-      updatedAt: node.updatedAt,
-      stale: node.stale,
-      demo: enriched.some((pt) => pt.demo),
-      node,
-      campusAvgAqi,
-      history: enriched,
-      stats: computeNodeStats(enriched, node),
-    };
-
-    lastGoodNodeDetail.set(nodeId, detail);
-    return detail;
-  } catch {
-    const prevDetail = lastGoodNodeDetail.get(nodeId);
-    if (prevDetail) {
-      return {
-        ...prevDetail,
-        stale: true,
-        node: {
-          ...prevDetail.node,
-          status: "Offline",
-          stale: true,
-        },
-      };
-    }
-
-    const offline = buildDemoNodeReading(config, { forceOffline: true });
-    const history = buildDemoHistoryForNode(config, offline);
-    return {
-      updatedAt: offline.updatedAt,
-      stale: true,
-      demo: true,
-      node: offline,
-      campusAvgAqi: offline.aqi ?? 0,
-      history,
-      stats: computeNodeStats(history, offline),
-    };
-  }
+  return {
+    updatedAt: node.updatedAt,
+    stale: node.stale,
+    node,
+    campusAvgAqi,
+    history: enriched,
+    stats: computeNodeStats(enriched, node),
+  };
 }

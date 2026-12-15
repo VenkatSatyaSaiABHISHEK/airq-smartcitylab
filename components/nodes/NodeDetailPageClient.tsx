@@ -35,7 +35,7 @@ import {
 } from "recharts";
 import { ChartContainer } from "@/components/ui/ChartContainer";
 import { statusColor, type AqiStatus } from "@/lib/aqi";
-import { NODES, type NodeHistoryPoint } from "@/lib/nodes";
+import { type NodeHistoryPoint } from "@/lib/nodes";
 import { useNodeDetail, useNodes, useSecondsAgo } from "@/lib/useLiveData";
 import { CountNumber } from "@/components/ui/CountNumber";
 import { NodePhoto } from "./NodePhoto";
@@ -72,19 +72,37 @@ const STATUS_BADGES: Record<
     bg: "#dcfce7",
     text: "#16a34a",
     border: "#bfe5c8",
-    message: "Air quality is clean and within safe campus limits.",
+    message: "Minimal impact — air quality is clean across this zone.",
+  },
+  Satisfactory: {
+    bg: "#ecfccb",
+    text: "#4d7c0f",
+    border: "#bef264",
+    message: "Minor breathing discomfort to sensitive people.",
   },
   Moderate: {
     bg: "#fef9c3",
     text: "#a16207",
     border: "#fde047",
-    message: "Sensitive groups should limit prolonged outdoor activity.",
+    message: "Breathing discomfort to people with lung or heart conditions.",
   },
   Poor: {
+    bg: "#ffedd5",
+    text: "#c2410c",
+    border: "#fdba74",
+    message: "Breathing discomfort to most people on prolonged exposure.",
+  },
+  "Very Poor": {
     bg: "#fee2e2",
     text: "#dc2626",
     border: "#fca5a5",
-    message: "Air quality is unhealthy; avoid outdoor exertion near this zone.",
+    message: "Respiratory illness on prolonged exposure; avoid outdoor exertion.",
+  },
+  Severe: {
+    bg: "#fecdd3",
+    text: "#991b1b",
+    border: "#fda4af",
+    message: "Affects healthy people and seriously impacts those with existing diseases.",
   },
   Offline: {
     bg: "#f1f5f9",
@@ -165,13 +183,20 @@ export function NodeDetailPageClient({ nodeId }: { nodeId: number }) {
   const [rangeHours, setRangeHours] = useState<RangeHours>(24);
   const [page, setPage] = useState(1);
 
-  const staticMeta = NODES.find((n) => n.id === nodeId);
-  const syncedNode = nodesData?.nodes.find((n) => n.id === nodeId);
+  const allNodes = nodesData?.nodes ?? [];
+  const syncedNode = allNodes.find((n) => n.id === nodeId);
   const node = detailData?.node ?? syncedNode;
   const secondsAgo = useSecondsAgo(node?.updatedAt);
 
-  const prevNodeId = nodeId === 1 ? 9 : nodeId - 1;
-  const nextNodeId = nodeId === 9 ? 1 : nodeId + 1;
+  const currentIdx = allNodes.findIndex((n) => n.id === nodeId);
+  const prevNodeId =
+    allNodes.length > 1 && currentIdx >= 0
+      ? allNodes[(currentIdx - 1 + allNodes.length) % allNodes.length].id
+      : nodeId;
+  const nextNodeId =
+    allNodes.length > 1 && currentIdx >= 0
+      ? allNodes[(currentIdx + 1) % allNodes.length].id
+      : nodeId;
 
   const fullHistory = useMemo(() => detailData?.history ?? [], [detailData]);
 
@@ -281,10 +306,10 @@ export function NodeDetailPageClient({ nodeId }: { nodeId: number }) {
     );
   }
 
-  const displayName = node?.name ?? staticMeta?.name ?? `Node ${nodeId}`;
-  const displayLocation = node?.location ?? staticMeta?.location ?? "";
-  const displayDesc = node?.description ?? staticMeta?.description ?? "";
-  const displayPhoto = node?.photo ?? staticMeta?.photo ?? `/nodes/node-${nodeId}.jpg`;
+  const displayName = node?.name ?? `Node ${nodeId}`;
+  const displayLocation = node?.location ?? "";
+  const displayDesc = node?.description ?? "";
+  const displayPhoto = node?.photo ?? `/nodes/node-${nodeId}.jpg`;
   const displayStatus: AqiStatus = node?.status ?? "Offline";
   const statusTheme = STATUS_BADGES[displayStatus];
   const isOffline = displayStatus === "Offline" || Boolean(node?.stale);
@@ -467,9 +492,9 @@ export function NodeDetailPageClient({ nodeId }: { nodeId: number }) {
                 </span>
                 <span className="inline-flex items-center gap-1 text-[12px] font-medium text-[#64748b]">
                   <MapPin size={13} className="text-[#2563eb]" />
-                  3D: [{(node?.position3D ?? staticMeta?.position3D ?? [0, 0, 0]).join(", ")}] · Map:{" "}
-                  {node?.mapPosition.x ?? staticMeta?.mapPosition.x}%,{" "}
-                  {node?.mapPosition.y ?? staticMeta?.mapPosition.y}%
+                  3D: [{(node?.position3D ?? [0, 0, 0]).join(", ")}] · Map:{" "}
+                  {node?.mapPosition.x ?? 50}%,{" "}
+                  {node?.mapPosition.y ?? 50}%
                 </span>
               </div>
 
