@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { motion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
+import { DashboardPreloader } from "@/components/ui/DashboardPreloader";
 import dynamic from "next/dynamic";
 import {
   Area,
@@ -414,6 +415,7 @@ export default function HomePage() {
 
   return (
     <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_#ffffff_0%,_#f6f9fd_55%,_#edf3fa_100%)] xl:h-screen xl:overflow-hidden">
+      <AnimatePresence>{!data && <DashboardPreloader />}</AnimatePresence>
       <main className="dashboard-shell mx-auto flex h-full flex-col px-6 pb-4 pt-4 sm:px-10 lg:px-12">
         <motion.section
           initial={{ opacity: 0, y: 10 }}
