@@ -324,11 +324,19 @@ export default function HomePage() {
   const StatusIcon = statusTheme.icon;
 
   const isStale = data ? data.stale : true;
+  const ageLabel =
+    secondsAgo === null
+      ? "just now"
+      : secondsAgo < 60
+        ? `${secondsAgo}s ago`
+        : secondsAgo < 3600
+          ? `${Math.floor(secondsAgo / 60)}m ago`
+          : `${Math.floor(secondsAgo / 3600)}h ago`;
   const dotTooltip = !data
     ? "Connecting to sensor..."
     : isStale
-      ? "Sensor offline"
-      : `Live, updated ${secondsAgo ?? 0}s ago`;
+      ? `Last reading ${ageLabel}`
+      : `Live, updated ${ageLabel}`;
 
   const counts =
     nodes.length > 0
@@ -336,9 +344,9 @@ export default function HomePage() {
           (acc, n) => {
             acc.total += 1;
             const s = n.status ?? "Offline";
-            if (s === "Good") acc.good += 1;
+            if (s === "Good" || s === "Satisfactory") acc.good += 1;
             else if (s === "Moderate") acc.moderate += 1;
-            else if (s === "Poor") acc.poor += 1;
+            else if (s === "Poor" || s === "Very Poor" || s === "Severe") acc.poor += 1;
             else acc.offline += 1;
             return acc;
           },

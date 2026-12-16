@@ -300,10 +300,40 @@ function roundAvg(values: Array<number | null | undefined>, decimals = 0): numbe
   return Math.round(avg * factor) / factor;
 }
 
+function roundMedian(values: Array<number | null | undefined>, decimals = 1): number | null {
+  const valid = values
+    .filter((v): v is number => v !== null && v !== undefined && Number.isFinite(v))
+    .sort((a, b) => a - b);
+  if (valid.length === 0) return null;
+  const mid = Math.floor(valid.length / 2);
+  const median =
+    valid.length % 2 === 1 ? valid[mid] : (valid[mid - 1] + valid[mid]) / 2;
+  const factor = 10 ** decimals;
+  return Math.round(median * factor) / factor;
+}
+
 /**
- * Computes the single campus-wide summary from all active ENV nodes.
- * Uses concentration averaging (mean PM2.5 and mean PM10 across online nodes)
- * before applying US EPA AQI breakpoints.
+ * Logarithmic sound-energy average for decibel (dB) readings across nodes:
+ * L_campus = 10 * log10((1 / N) * sum(10^(L_i / 10)))
+ */
+function roundLogDbAvg(values: Array<number | null | undefined>, decimals = 1): number | null {
+  const valid = values.filter(
+    (v): v is number => v !== null && v !== undefined && Number.isFinite(v) && v > 0
+  );
+  if (valid.length === 0) return null;
+  const meanEnergy =
+    valid.reduce((sum, db) => sum + 10 ** (db / 10), 0) / valid.length;
+  const avgDb = 10 * Math.log10(meanEnergy);
+  const factor = 10 ** decimals;
+  return Math.round(avgDb * factor) / factor;
+}
+
+/**
+ * Computes the single campus-wide summary from all active ENV nodes using
+ * Hybrid Smart-Campus aggregation:
+ * - Median PM2.5, PM10, Temperature, Humidity (outlier-safe across N nodes)
+ * - Logarithmic energy average for Noise (dB)
+ * - India CPCB NAQI applied to campus PM2.5 & PM10
  */
 export function computeCampusSummary(nodes: LiveNodeReading[]) {
   const counts = computeNodeCounts(nodes);
@@ -312,24 +342,30 @@ export function computeCampusSummary(nodes: LiveNodeReading[]) {
   );
   const source = onlineNodes.length > 0 ? onlineNodes : nodes;
 
-  const avgPm25 = roundAvg(source.map((n) => n.pm25), 1);
-  const avgPm10 = roundAvg(source.map((n) => n.pm10), 1);
+  const avgPm25 = roundMedian(source.map((n) => n.pm25), 1);
+  const avgPm10 = roundMedian(source.map((n) => n.pm10), 1);
   const avgAqi =
     avgPm25 !== null || avgPm10 !== null
       ? getCombinedAqi(avgPm25, avgPm10)
-      : roundAvg(source.map((n) => n.aqi), 0) ?? 0;
+      : roundMedian(source.map((n) => n.aqi), 0) ?? 0;
+
+  const validAqis = source
+    .map((n) => n.aqi)
+    .filter((v): v is number => v !== null && Number.isFinite(v));
+  const peakAqi = validAqis.length > 0 ? Math.max(...validAqis) : 0;
 
   const overallStatus: AqiStatus =
     nodes.length === 0 || onlineNodes.length === 0 ? "Offline" : getAqiStatus(avgAqi);
 
   return {
     avgAqi,
+    peakAqi,
     avgPm25,
     avgPm10,
-    temperature: roundAvg(source.map((n) => n.temperature), 1),
-    humidity: roundAvg(source.map((n) => n.humidity), 0),
-    co2: roundAvg(source.map((n) => n.co2), 0),
-    noise: roundAvg(source.map((n) => n.noise), 1),
+    temperature: roundMedian(source.map((n) => n.temperature), 1),
+    humidity: roundMedian(source.map((n) => n.humidity), 0),
+    co2: roundMedian(source.map((n) => n.co2), 0),
+    noise: roundLogDbAvg(source.map((n) => n.noise), 1),
     overallStatus,
     counts,
   };
